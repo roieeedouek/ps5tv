@@ -48,13 +48,18 @@ list refreshes every 12 hours; a copy is built in.
 You need a jailbroken PS5 with homebrew enabled and ShadowMountPlus running.
 Tested on firmware 13.60 only.
 
-1. Download `PPSA97810.zip` from the
+1. Download `PPSA97810-title.zip` from the
    [latest release](https://github.com/roieeedouek/ps5tv/releases/latest).
-2. Close PS5Tv if it is open, and wait half a minute.
-3. Extract it, and copy the `PPSA97810` folder to `/data/homebrew/` on the
-   console, over FTP for example. `eboot.bin` and `sce_module/libc.prx` must be
-   executable (`chmod 777`).
+   To check it, put `SHA256SUMS.txt` beside it and run
+   `sha256sum -c --ignore-missing SHA256SUMS.txt`.
+2. Extract it, and copy the `PPSA97810` folder to `/data/homebrew/` on the
+   console, over FTP for example.
+3. Make `eboot.bin` and `sce_module/libc.prx` executable (`chmod 777`). Many
+   FTP programs drop this, and the app won't start without it.
 4. PS5Tv appears on the home screen shortly after.
+
+To update, close PS5Tv, wait half a minute, and copy the new files over the old
+ones. Favorites and settings are kept.
 
 Or build it on Linux and send it over FTP, port 2120:
 
@@ -67,6 +72,7 @@ Or build it on Linux and send it over FTP, port 2120:
     make test     # unit tests
     make catalog  # refresh the built-in channel list
     make fonts    # bake the fonts
+    make release VERSION=1.0.0   # pack the built app for GitHub
 
 `build/host-app/preview <assets> <data dir> <output dir> "<script>"` runs the
 real app without a window, with real streams, and saves pictures; see the top

@@ -17,7 +17,7 @@ export BUILD_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 PS5_HOST ?=
 FTP_PORT ?= 2120
 
-.PHONY: app host test catalog fonts icon deploy clean help
+.PHONY: app host test catalog fonts icon deploy clean help release
 
 app:
 	@bash tools/prepare-opengl.sh
@@ -34,6 +34,10 @@ catalog: host
 
 fonts:
 	@bash tools/bake-fonts.sh
+
+# Files for a GitHub release: make app, then make release VERSION=1.0.0
+release:
+	@bash tools/release.sh "$(VERSION)"
 
 deploy:
 	@test -n "$(PS5_HOST)" || { echo "usage: make deploy PS5_HOST=<console address>"; exit 2; }
