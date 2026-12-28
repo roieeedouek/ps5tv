@@ -4,6 +4,8 @@
 
 #include "gfx/font.hpp"
 
+#include "gfx/bidi.hpp"
+
 #include <algorithm>
 #include <cstring>
 
@@ -170,15 +172,33 @@ Font::Resolved Font::resolve(std::uint32_t *codepoint) const
     return {this, find('?'), 0};
 }
 
+namespace
+{
+// The code points of a line in drawing order. The result is reused, so it
+// holds until the next call; text is drawn by one thread only.
+const std::vector<std::uint32_t> &drawn(std::string_view text)
+{
+    static std::vector<std::uint32_t> points;
+    if (bidi::needed(text))
+    {
+        points = bidi::visual(text);
+        return points;
+    }
+    points.clear();
+    for (std::size_t index = 0; index < text.size();)
+        points.push_back(next_codepoint(text, &index));
+    return points;
+}
+} // namespace
+
 float Font::measure(std::string_view text, float size, float tracking) const
 {
     float width = 0.0f;
     std::uint32_t previous = 0;
     const Font *previous_face = nullptr;
     int glyphs = 0;
-    for (std::size_t index = 0; index < text.size();)
+    for (std::uint32_t codepoint : drawn(text))
     {
-        std::uint32_t codepoint = next_codepoint(text, &index);
         const Resolved resolved = resolve(&codepoint);
         if (resolved.glyph == nullptr)
             continue;
@@ -205,9 +225,8 @@ float Font::layout(std::string_view text, float x, float y, float size, Align al
         pen -= width;
     std::uint32_t previous = 0;
     const Font *previous_face = nullptr;
-    for (std::size_t index = 0; index < text.size();)
+    for (std::uint32_t codepoint : drawn(text))
     {
-        std::uint32_t codepoint = next_codepoint(text, &index);
         const Resolved resolved = resolve(&codepoint);
         const ff::Glyph *glyph = resolved.glyph;
         if (glyph == nullptr)
@@ -250,6 +269,7 @@ std::vector<std::string> Font::wrap(std::string_view text, float size, float max
         const std::size_t newline = text.find('\n', index);
         const std::string_view paragraph = text.substr(
             index, newline == std::string_view::npos ? std::string_view::npos : newline - index);
+        const std::size_t first_line = lines.size();
         std::size_t word_start = 0;
         line.clear();
         while (word_start <= paragraph.size())
@@ -291,6 +311,13 @@ std::vector<std::string> Font::wrap(std::string_view text, float size, float max
             word_start = word_end + 1;
         }
         lines.push_back(line);
+        if (bidi::needed(paragraph))
+        {
+            // Every line reads in the paragraph's direction, whatever it starts with.
+            const char *const mark = bidi::rtl(paragraph) ? "\xE2\x80\x8F" : "\xE2\x80\x8E";
+            for (std::size_t i = first_line; i < lines.size(); ++i)
+                lines[i].insert(0, mark);
+        }
         if (newline == std::string_view::npos)
             break;
         index = newline + 1;

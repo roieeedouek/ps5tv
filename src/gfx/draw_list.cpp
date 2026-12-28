@@ -102,7 +102,7 @@ void DrawList::polygon(const float *xy, int count, Color fill)
 
 Rect DrawList::apply(const Rect &r) const
 {
-    return {apply_x(r.x), apply_y(r.y), r.w * transform_.scale, r.h * transform_.scale};
+    return {apply_x(mirror_ ? r.x + r.w : r.x), apply_y(r.y), r.w * transform_.scale, r.h * transform_.scale};
 }
 
 void DrawList::set_color(float *out, Color c) const
@@ -127,7 +127,7 @@ void DrawList::gradient_rect(const Rect &r, float radius, Color top, Color botto
 
 void DrawList::gradient_rect_h(const Rect &r, float radius, Color left, Color right)
 {
-    gradient_rect(r, radius, left, right);
+    gradient_rect(r, radius, mirror_ ? right : left, mirror_ ? left : right);
     instances_.back().extra[1] = 1.0f; // the shader blends along x instead of y
 }
 
@@ -146,7 +146,7 @@ void DrawList::chamfer_rect(const Rect &r, float cut, Color fill, float border, 
 void DrawList::rotated_rect(const Rect &r, float radius, float angle, Color fill)
 {
     gradient_rect(r, radius, fill, fill);
-    instances_.back().extra[0] = angle;
+    instances_.back().extra[0] = mirror_ ? -angle : angle;
 }
 
 void DrawList::glow(const Rect &r, float radius, float spread, Color color)
@@ -239,7 +239,7 @@ void DrawList::triangle(const Rect &r, Color fill, float outline, float angle)
     set_color(i.color_top, fill);
     set_color(i.color_bottom, fill);
     set4(i.params, 0.0f, outline * transform_.scale, 0.0f, static_cast<float>(Shape::triangle));
-    i.extra[0] = angle;
+    i.extra[0] = mirror_ ? -angle : angle;
 }
 
 void DrawList::image_gradient(std::uint32_t texture, const Rect &r, const Rect &uv, Color top,
@@ -275,6 +275,9 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
 {
     glyph_scratch_.clear();
     const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
+    // A mirrored line of text keeps its glyphs in order; only its place moves.
+    const float start = x - (align == Align::center ? width * 0.5f : align == Align::right ? width : 0.0f);
+    const float shift = mirror_ ? kVirtualWidth - (2.0f * start + width) * transform_.scale - 2.0f * transform_.dx : 0.0f;
     // A font handle names a slot the shader samples by itself: such glyphs
     // join the current run. Any other texture is bound per run, as images are.
     // A glyph from a fallback face brings that face's atlas and spread.
@@ -284,8 +287,8 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
         const bool slotted = is_font_handle(texture);
         const float slot = slotted ? static_cast<float>(texture & 0xfu) : 0.0f;
         Instance &i = append(slotted ? 0u : texture);
-        const Rect t = apply({q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0});
-        set4(i.rect, t.x, t.y, t.w, t.h);
+        set4(i.rect, q.x0 * transform_.scale + transform_.dx + shift, apply_y(q.y0),
+             (q.x1 - q.x0) * transform_.scale, (q.y1 - q.y0) * transform_.scale);
         set_color(i.color_top, color);
         set_color(i.color_bottom, color);
         set4(i.params, q.range * transform_.scale, 0.0f, slot, static_cast<float>(Shape::glyph));

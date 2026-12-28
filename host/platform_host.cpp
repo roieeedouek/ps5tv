@@ -74,4 +74,10 @@ void tick_video()
 {
 }
 
+const char *system_language()
+{
+    const char *const chosen = std::getenv("PS5TV_LANGUAGE");
+    return chosen != nullptr ? chosen : "en";
+}
+
 } // namespace tv::console

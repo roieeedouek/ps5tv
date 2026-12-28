@@ -15,19 +15,24 @@ namespace tv
 
 struct FontSet
 {
-    hui::gfx::Font regular, semibold, display, asian;
+    hui::gfx::Font regular, semibold, display, rtl_regular, rtl_semibold, asian;
     hui::ui::Fonts fonts;
 
     bool load(hui::gfx::Renderer &renderer, const std::string &folder)
     {
-        hui::ui::FontRef fallback;
+        hui::ui::FontRef fallback, right_to_left, right_to_left_bold;
         if (!load_one(renderer, folder + "inter-regular.huifont", &regular, &fonts.regular) ||
             !load_one(renderer, folder + "inter-semibold.huifont", &semibold, &fonts.semibold) ||
             !load_one(renderer, folder + "montserrat-medium.huifont", &display, &fonts.display) ||
+            !load_one(renderer, folder + "hebrew-arabic-regular.huifont", &rtl_regular, &right_to_left) ||
+            !load_one(renderer, folder + "hebrew-arabic-semibold.huifont", &rtl_semibold, &right_to_left_bold) ||
             !load_one(renderer, folder + "asian.huifont", &asian, &fallback))
             return false;
         // The controller glyphs ask for these two as well; this app has one style.
         fonts.mono = fonts.pixel = fonts.hand = fonts.regular;
+        regular.add_fallback(&rtl_regular, right_to_left.texture);
+        semibold.add_fallback(&rtl_semibold, right_to_left_bold.texture);
+        display.add_fallback(&rtl_semibold, right_to_left_bold.texture);
         for (hui::gfx::Font *font : {&regular, &semibold, &display})
             font->add_fallback(&asian, fallback.texture);
         return true;

@@ -1,0 +1,6 @@
+# Hebrew, and Arabic in joined shapes (see src/gfx/bidi.cpp).
+U+05BE, U+05D0-05EA, U+05F3, U+05F4, U+20AA
+U+060C, U+061B, U+061F, U+0640, U+0660-066C
+U+FE80-FEFC
+# Persian letters
+U+FB56-FB59, U+FB7A-FB7D, U+FB8A-FB8B, U+FB8E-FB95, U+FBFC-FBFF

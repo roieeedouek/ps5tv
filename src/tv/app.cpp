@@ -6,7 +6,7 @@
 #include "core/save_file.hpp"
 #include "platform/ps5/system.hpp"
 #include "tv/console.hpp"
-#include "tv/keys.hpp"
+#include "tv/texts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,37 +27,8 @@ constexpr std::int64_t kRefreshAfter = 12 * 3600;
 constexpr int kPage = 9;
 constexpr float kSkipAfter = 3.5f;
 constexpr int kMaxSkips = 8;
-const int kSleepSteps[] = {0, 15, 30, 45, 60, 90, 120};
-const int kQualitySteps[] = {480, 720, 1080, 2160};
-
-const char *on_off(bool on)
-{
-    return on ? "On" : "Off";
-}
-
-template <std::size_t N> int step_through(const int (&steps)[N], int value, int direction)
-{
-    int at = 0;
-    for (std::size_t i = 0; i < N; ++i)
-    {
-        if (steps[i] <= value)
-            at = static_cast<int>(i);
-    }
-    const int count = static_cast<int>(N);
-    return steps[(at + (direction == 0 ? 1 : direction) + count) % count];
-}
 
 } // namespace
-
-// What the background thread hands over.
-struct App::Delivery
-{
-    std::mutex mutex;
-    std::shared_ptr<const Catalog> catalog;
-    std::string note;
-    bool refreshing = false;
-    float progress = 0.0f;
-};
 
 // ---- Scroller ----
 
@@ -113,7 +84,9 @@ App::App(const hui::ui::Fonts &fonts, Player &player, VideoView &video, Backgrou
     player_.set_level_volume(state_.settings.level_volume);
     if (!state_.settings.welcomed)
         screen_ = Screen::welcome;
-    nav_.focus = static_cast<int>(section_);
+    random_.seed(static_cast<std::uint32_t>(console::unix_time()));
+    load_language();
+    go_to(section_);
 
     const std::shared_ptr<Delivery> delivery = delivery_;
     const Paths where = paths_;
@@ -142,16 +115,21 @@ void App::take_catalog()
 {
     std::shared_ptr<const Catalog> fresh;
     std::string note;
+    std::string value;
     {
         std::lock_guard<std::mutex> lock(delivery_->mutex);
         fresh.swap(delivery_->catalog);
         note.swap(delivery_->note);
+        value = delivery_->note_value;
     }
     if (!note.empty())
-        toast(note);
+        toast(tr(note, {value}));
     if (fresh == nullptr)
         return;
     const bool first = catalog_ == nullptr;
+    end_mode();
+    close_options();
+    number_.open = false;
     // Everything on screen refers to channels by index: carry it over by id.
     const auto id_of = [&](int channel)
     { return catalog_ != nullptr && channel >= 0 ? catalog_->channels[static_cast<std::size_t>(channel)].id : ""; };
@@ -165,6 +143,7 @@ void App::take_catalog()
         old_groups != nullptr && group_ >= 0 ? (*old_groups)[static_cast<std::size_t>(group_)].code : "";
 
     catalog_ = fresh;
+    rename_groups();
     current_ = catalog_->find(current);
     previous_ = catalog_->find(previous);
     zap_list_.clear();
@@ -190,12 +169,8 @@ void App::take_catalog()
         if (screen_ != Screen::welcome && state_.settings.resume_last && last >= 0)
         {
             const Channel &channel = catalog_->channels[static_cast<std::size_t>(last)];
-            section_ = state_.is_favorite(channel.id) ? Section::favorites : Section::country;
-            if (section_ == Section::country &&
-                catalog_->countries[channel.country].code != state_.settings.country)
-                section_ = Section::all;
-            nav_.focus = static_cast<int>(section_);
-            rebuild_list();
+            const bool home = catalog_->countries[channel.country].code == state_.settings.country;
+            go_to(state_.is_favorite(channel.id) ? Section::favorites : home ? Section::country : Section::all);
             adopt_list(channels_);
             tune(last, 0, false);
             screen_ = Screen::watch;
@@ -239,8 +214,8 @@ void App::refresh_catalog()
             delivery->refreshing = false;
             if (good)
                 delivery->catalog = std::make_shared<const Catalog>(std::move(catalog));
-            delivery->note = good ? "Channel list updated: " + std::to_string(count) + " channels"
-                                  : "Couldn't update the channel list. Using the saved one.";
+            delivery->note = good ? "say_updated" : "say_update_failed";
+            delivery->note_value = std::to_string(count);
         });
     if (!started)
     {
@@ -255,21 +230,65 @@ void App::save()
     save_wait_ = 1.0f;
 }
 
-bool App::listed(int channel) const
+void App::load_language()
 {
-    const Channel &item = catalog_->channels[static_cast<std::size_t>(channel)];
-    return state_.hidden.count(item.id) == 0 && !(state_.settings.hide_geo && item.geo_blocked);
+    const std::string &chosen = state_.settings.language;
+    if (!load_texts(paths_.languages, chosen.empty() ? console::system_language() : chosen.c_str()))
+        hui::sys::log("[TV] some texts of language %s are missing", texts_language().code);
+    script_ = keys::script_for(texts_language().code);
+    key_ = 0;
+    rename_groups();
 }
 
-std::vector<int> App::all_channels(const std::function<bool(const Channel &)> &keep) const
+void App::rename_groups()
 {
-    std::vector<int> out;
-    for (int i = 0; i < static_cast<int>(catalog_->channels.size()); ++i)
+    if (catalog_ != nullptr)
+        names_ = translate(*catalog_, [](const std::string &key) { return find_text(key); });
+}
+
+std::string App::country_name(int country) const
+{
+    return country >= 0 ? names_.countries.names[static_cast<std::size_t>(country)] : tr("nav_country");
+}
+
+Kind App::section_kind() const
+{
+    switch (section_)
     {
-        if (keep(catalog_->channels[static_cast<std::size_t>(i)]) && listed(i))
-            out.push_back(i);
+    case Section::categories:
+        return Kind::category;
+    case Section::country:
+    case Section::countries:
+        return Kind::country;
+    case Section::languages:
+        return Kind::language;
+    default:
+        return Kind::none;
     }
-    return out;
+}
+
+std::string App::list_id() const
+{
+    if (section_ == Section::favorites)
+        return "favorites";
+    if (section_ == Section::recent)
+        return "recents";
+    if (section_ == Section::all)
+        return "all";
+    if (section_ == Section::country)
+        return tv::list_id(Kind::country, state_.settings.country);
+    if (const std::vector<Group> *source = groups(); source != nullptr && group_ >= 0)
+        return tv::list_id(section_kind(), (*source)[static_cast<std::size_t>(group_)].code);
+    return "";
+}
+
+std::vector<int> App::channels_of(Kind kind, int group) const
+{
+    std::vector<int> out = group_channels(*catalog_, Filter(*catalog_, state_), kind, group);
+    const std::string id =
+        kind == Kind::none ? "all" : tv::list_id(kind, groups_of(*catalog_, kind)[static_cast<std::size_t>(group)].code);
+    const auto order = state_.orders.find(id);
+    return order != state_.orders.end() ? arrange(*catalog_, names_, std::move(out), order->second) : out;
 }
 
 const std::vector<Group> *App::groups() const
@@ -304,44 +323,63 @@ std::string App::list_key() const
     return std::to_string(static_cast<int>(section_)) + "/" + std::to_string(group_);
 }
 
-std::string App::list_title() const
+std::string App::section_name(Section section) const
 {
-    switch (section_)
+    switch (section)
     {
     case Section::favorites:
-        return "Favorites";
+        return tr("nav_favorites");
     case Section::recent:
-        return "Recently watched";
+        return tr("nav_recent");
     case Section::country:
-    {
-        const int country = catalog_ != nullptr ? catalog_->country(state_.settings.country) : -1;
-        return country >= 0 ? catalog_->countries[static_cast<std::size_t>(country)].name : "My country";
-    }
+        return country_name(catalog_ != nullptr ? catalog_->country(state_.settings.country) : -1);
     case Section::all:
-        return "All channels";
+        return tr("nav_all");
+    case Section::categories:
+        return tr("nav_categories");
+    case Section::countries:
+        return tr("nav_countries");
+    case Section::languages:
+        return tr("nav_languages");
     case Section::search:
-        return "Search";
-    case Section::settings:
-        return "Settings";
+        return tr("nav_search");
     default:
-        break;
+        return tr("nav_settings");
     }
-    if (const std::vector<Group> *source = groups(); source != nullptr && group_ >= 0)
-        return (*source)[static_cast<std::size_t>(group_)].name;
-    return section_ == Section::categories ? "Categories" : section_ == Section::countries ? "Countries" : "Languages";
+}
+
+std::string App::list_title() const
+{
+    if (section_ == Section::recent)
+        return tr("list_recents");
+    if (section_ == Section::settings && settings_page_ != SettingsPage::main)
+        return tr(settings_page_ == SettingsPage::language          ? "set_language"
+                  : settings_page_ == SettingsPage::side_menu       ? "set_side_menu"
+                  : settings_page_ == SettingsPage::hidden_channels ? "set_hidden"
+                                                                    : "set_hidden_lists");
+    if (groups() != nullptr && group_ >= 0)
+        return names_of(names_, section_kind()).names[static_cast<std::size_t>(group_)];
+    return section_name(section_);
 }
 
 void App::rebuild_list()
 {
+    if (mode_ != Mode::browse)
+    {
+        mode_ = Mode::browse;
+        moving_.clear();
+        selected_.clear();
+    }
     channels_.clear();
     group_rows_.clear();
+    group_counts_.clear();
     if (catalog_ == nullptr)
         return;
     const auto by_ids = [&](const std::vector<std::string> &ids)
     {
         for (const std::string &id : ids)
         {
-            if (const int channel = catalog_->find(id); channel >= 0)
+            if (const int channel = catalog_->find(id); channel >= 0 && state_.hidden.count(id) == 0)
                 channels_.push_back(channel);
         }
     };
@@ -349,34 +387,43 @@ void App::rebuild_list()
         by_ids(state_.favorites);
     else if (section_ == Section::recent)
         by_ids(state_.recents);
+    else if (section_ == Section::all)
+        channels_ = channels_of(Kind::none, -1);
     else if (section_ == Section::country)
     {
-        const int country = catalog_->country(state_.settings.country);
-        channels_ = all_channels([&](const Channel &channel) { return channel.country == country; });
+        if (const int country = catalog_->country(state_.settings.country); country >= 0)
+            channels_ = channels_of(Kind::country, country);
     }
-    else if (section_ == Section::all)
-        channels_ = all_channels([](const Channel &) { return true; });
-    else if (const std::vector<Group> *source = groups(); source != nullptr)
+    else if (const std::vector<Group> *source = groups(); source != nullptr && group_ >= 0)
+        channels_ = channels_of(section_kind(), group_);
+    else if (source != nullptr)
     {
-        if (group_ < 0)
+        const Kind kind = section_kind();
+        const Filter filter(*catalog_, state_);
+        group_counts_.assign(source->size(), 0);
+        for (const Channel &channel : catalog_->channels)
         {
-            for (int i = 0; i < static_cast<int>(source->size()); ++i)
+            if (!filter.shows(channel, kind))
+                continue;
+            if (kind == Kind::country)
+                ++group_counts_[channel.country];
+            else if (kind == Kind::language)
             {
-                if ((*source)[static_cast<std::size_t>(i)].count > 0)
-                    group_rows_.push_back(i);
+                for (const std::uint16_t language : channel.languages)
+                    ++group_counts_[language];
+            }
+            else
+            {
+                for (std::size_t i = 0; i < source->size(); ++i)
+                    group_counts_[i] += static_cast<int>(channel.categories >> i & 1u);
             }
         }
-        else if (section_ == Section::categories)
-            channels_ = all_channels([&](const Channel &channel) { return (channel.categories >> group_ & 1u) != 0; });
-        else if (section_ == Section::countries)
-            channels_ = all_channels([&](const Channel &channel) { return channel.country == group_; });
-        else
-            channels_ = all_channels(
-                [&](const Channel &channel)
-                {
-                    return std::find(channel.languages.begin(), channel.languages.end(), group_) !=
-                           channel.languages.end();
-                });
+        for (const int i : names_of(names_, kind).order)
+        {
+            const auto index = static_cast<std::size_t>(i);
+            if (group_counts_[index] > 0 && state_.hidden_lists.count(tv::list_id(kind, (*source)[index].code)) == 0)
+                group_rows_.push_back(i);
+        }
     }
     const auto known = positions_.find(list_key());
     list_ = known != positions_.end() ? known->second : Scroller{};
@@ -385,10 +432,13 @@ void App::rebuild_list()
 
 std::string App::meta(const Channel &channel) const
 {
-    std::string out = catalog_->countries[channel.country].name;
-    const std::string categories = catalog_->category_names(channel);
-    if (!categories.empty())
-        out += "  \xC2\xB7  " + categories;
+    std::string out = country_name(channel.country);
+    int shown = 0;
+    for (std::size_t i = 0; i < catalog_->categories.size() && shown < 2; ++i)
+    {
+        if ((channel.categories >> i & 1u) != 0)
+            out += (shown++ == 0 ? "  \xC2\xB7  " : ", ") + names_.categories.names[i];
+    }
     return out;
 }
 
@@ -397,9 +447,10 @@ void App::run_search()
     results_.clear();
     if (catalog_ == nullptr)
         return;
-    for (const int channel : search(*catalog_, query_))
+    const Filter filter(*catalog_, state_);
+    for (const int channel : search(*catalog_, query_, 1000, &names_))
     {
-        if (listed(channel))
+        if (results_.size() < 300 && filter.shows(catalog_->channels[static_cast<std::size_t>(channel)], Kind::none))
             results_.push_back(channel);
     }
 }
@@ -409,6 +460,7 @@ void App::run_search()
 void App::adopt_list(const std::vector<int> &channels)
 {
     zap_list_ = channels;
+    zap_id_ = list_id();
 }
 
 void App::tune(int channel, int direction, bool settle)
@@ -484,7 +536,7 @@ void App::zap(int direction)
         tune(channel, direction, true);
         return;
     }
-    toast("No other channel in this list is playing");
+    toast(tr("no_other"));
 }
 
 void App::follow_player(std::int64_t now_us, float dt)
@@ -523,7 +575,7 @@ void App::follow_player(std::int64_t now_us, float dt)
             counted_ = true;
             state_.watched(id);
             save();
-            if (section_ == Section::recent)
+            if (section_ == Section::recent && mode_ == Mode::browse)
                 rebuild_list();
         }
     }
@@ -553,7 +605,7 @@ void App::toggle_favorite(int channel)
     const Channel &item = catalog_->channels[static_cast<std::size_t>(channel)];
     const bool now = state_.toggle_favorite(item.id);
     cue(now ? Cue::favorite_on : Cue::favorite_off);
-    toast(now ? item.name + " added to Favorites" : item.name + " removed from Favorites");
+    toast(tr(now ? "say_favorite" : "say_unfavorite", {item.name}));
     save();
     if (section_ == Section::favorites)
     {
@@ -569,20 +621,6 @@ void App::change_volume(int direction)
         std::clamp(std::round(state_.settings.volume * 20.0f + static_cast<float>(direction)) / 20.0f, 0.0f, 1.0f);
     volume_left_ = 2.0f;
     save();
-}
-
-void App::hide_channel(int channel)
-{
-    if (channel < 0)
-        return;
-    const Channel &item = catalog_->channels[static_cast<std::size_t>(channel)];
-    state_.hidden.insert(item.id);
-    toast(item.name + " is hidden. Settings can bring it back.");
-    save();
-    positions_[list_key()] = list_;
-    rebuild_list();
-    run_search();
-    zap_list_.erase(std::remove(zap_list_.begin(), zap_list_.end(), channel), zap_list_.end());
 }
 
 // ---- small helpers ----
@@ -613,8 +651,13 @@ void App::show_banner(float seconds)
 
 // ---- update ----
 
-void App::update(const InputFrame &input, float dt, std::int64_t now_us)
+void App::update(const InputFrame &pad, float dt, std::int64_t now_us)
 {
+    InputFrame input = pad;
+    if (texts_language().rtl) // the screen is mirrored
+        input.nav = pad.nav == Direction::left    ? Direction::right
+                    : pad.nav == Direction::right ? Direction::left
+                                                  : pad.nav;
     time_ += dt;
     toast_left_ = std::max(0.0f, toast_left_ - dt);
     volume_left_ = std::max(0.0f, volume_left_ - dt);
@@ -624,11 +667,11 @@ void App::update(const InputFrame &input, float dt, std::int64_t now_us)
         const float before = sleep_left_;
         sleep_left_ -= dt;
         if (before > 60.0f && sleep_left_ <= 60.0f)
-            toast("The TV turns off in a minute. Press any button to stay.");
+            toast(tr("sleep_warning"));
         if (sleep_left_ < 60.0f && input.pressed != 0)
         {
             sleep_left_ = static_cast<float>(sleep_minutes_) * 60.0f;
-            toast("Sleep timer restarted");
+            toast(tr("sleep_restarted"));
         }
         if (sleep_left_ <= 0.0f)
         {
@@ -648,7 +691,9 @@ void App::update(const InputFrame &input, float dt, std::int64_t now_us)
     }
     else if (catalog_ != nullptr)
     {
-        if (screen_ == Screen::welcome)
+        if (number_.open)
+            update_number(pad); // digits run from left to right everywhere
+        else if (screen_ == Screen::welcome)
             update_welcome(input);
         else if (screen_ == Screen::guide)
             update_guide(input);
@@ -658,14 +703,14 @@ void App::update(const InputFrame &input, float dt, std::int64_t now_us)
     if (!asleep_)
         follow_player(now_us, dt);
 
-    nav_.follow(static_cast<int>(Section::count), 12, dt);
+    nav_.follow(static_cast<int>(menu().size()), 12, dt);
     list_.follow(screen_ == Screen::welcome ? static_cast<int>(catalog_ != nullptr ? catalog_->countries.size() : 0)
                  : section_ == Section::settings ? static_cast<int>(settings_options().size())
                  : section_ == Section::search   ? static_cast<int>(results_.size())
                                                  : list_count(),
                  10, dt);
     drawer_list_.follow(
-        drawer_ == Drawer::channels ? static_cast<int>(zap_list_.size()) : static_cast<int>(channel_options().size()), 10,
+        drawer_ == Drawer::channels ? static_cast<int>(zap_list_.size()) : static_cast<int>(drawer_options().size()), 10,
         dt);
     const auto glide = [&](float *amount, bool open)
     { *amount += ((open ? 1.0f : 0.0f) - *amount) * std::min(1.0f, dt * 14.0f); };
@@ -702,15 +747,23 @@ void App::update(const InputFrame &input, float dt, std::int64_t now_us)
 int App::next_letter(int direction) const
 {
     const int count = list_count();
-    const auto letter = [&](int row) -> std::string_view
+    const auto order = state_.orders.find(list_id());
+    const bool by_country = order != state_.orders.end() && order->second.by_country;
+    const auto letter = [&](int row) -> std::uint32_t
     {
         const auto at = static_cast<std::size_t>(row);
-        const std::string &key = showing_groups()
-                                     ? (*groups())[static_cast<std::size_t>(group_rows_[at])].key
-                                     : catalog_->channels[static_cast<std::size_t>(channels_[at])].key;
-        const char first = key.empty() ? ' ' : key[0];
+        const std::string *key = nullptr;
+        if (showing_groups())
+            key = &names_of(names_, section_kind()).keys[static_cast<std::size_t>(group_rows_[at])];
+        else
+        {
+            const Channel &channel = catalog_->channels[static_cast<std::size_t>(channels_[at])];
+            key = by_country ? &names_.countries.keys[channel.country] : &channel.key;
+        }
+        std::size_t start = 0;
+        const std::uint32_t first = key->empty() ? ' ' : hui::gfx::next_codepoint(*key, &start);
         // Digits and symbols count as one letter.
-        return first >= 'a' && first <= 'z' ? std::string_view(key).substr(0, 1) : std::string_view("#");
+        return first < 0x80 && (first < 'a' || first > 'z') ? '#' : first;
     };
     int at = list_.focus;
     if (count == 0)
@@ -750,21 +803,62 @@ bool App::scroll_list(const InputFrame &input, Scroller *scroller, int count, in
 
 void App::update_welcome(const InputFrame &input)
 {
-    const int count = static_cast<int>(catalog_->countries.size());
+    const std::vector<int> &order = names_.countries.order;
+    const int count = static_cast<int>(order.size());
     list_.clamp(count);
+    if (input.is_pressed(Action::north))
+    {
+        // The next language, staying on the same country.
+        const int country = order[static_cast<std::size_t>(list_.focus)];
+        const auto next = static_cast<std::size_t>(&texts_language() - kLanguages) + 1;
+        state_.settings.language = kLanguages[next % std::size(kLanguages)].code;
+        load_language();
+        list_.focus = names_.countries.rank[static_cast<std::size_t>(country)];
+        list_.settle(count, 10);
+        save();
+        cue(Cue::toggle);
+        return;
+    }
     scroll_list(input, &list_, count, kPage, true);
     const bool chosen = input.is_pressed(Action::confirm);
     if (!chosen && !input.is_pressed(Action::back))
         return;
     if (chosen)
-        state_.settings.country = catalog_->countries[static_cast<std::size_t>(list_.focus)].code;
+        state_.settings.country = catalog_->countries[static_cast<std::size_t>(order[static_cast<std::size_t>(list_.focus)])].code;
     state_.settings.welcomed = true;
     save();
     cue(Cue::welcome);
     screen_ = Screen::guide;
-    section_ = chosen ? Section::country : Section::all;
-    nav_.focus = static_cast<int>(section_);
     focus_ = Focus::list;
+    go_to(chosen ? Section::country : Section::all);
+}
+
+const char *App::menu_code(Section section)
+{
+    const char *const codes[] = {"favorites", "recent",    "country", "all",     "categories",
+                                 "countries", "languages", "search",  "settings"};
+    return codes[static_cast<int>(section)];
+}
+
+std::vector<App::Section> App::menu() const
+{
+    std::vector<Section> out;
+    for (int i = 0; i < static_cast<int>(Section::count); ++i)
+    {
+        if (state_.hidden_menu.count(menu_code(static_cast<Section>(i))) == 0)
+            out.push_back(static_cast<Section>(i));
+    }
+    return out;
+}
+
+void App::go_to(Section section)
+{
+    const std::vector<Section> entries = menu();
+    const auto found = std::find(entries.begin(), entries.end(), section);
+    nav_.focus = found != entries.end() ? static_cast<int>(found - entries.begin()) : 0;
+    section_ = entries[static_cast<std::size_t>(nav_.focus)];
+    group_ = -1;
+    settings_page_ = SettingsPage::main;
     rebuild_list();
 }
 
@@ -773,6 +867,7 @@ void App::open_section(Section section)
     positions_[list_key()] = list_;
     section_ = section;
     group_ = -1;
+    settings_page_ = SettingsPage::main;
     rebuild_list();
 }
 
@@ -787,15 +882,12 @@ void App::leave_group()
 void App::update_guide(const InputFrame &input)
 {
     if (drawer_ == Drawer::options)
-    {
-        if (input.is_pressed(Action::back) || input.is_pressed(Action::menu))
-            open_drawer(Drawer::none);
-        else
-            update_options(input, channel_options(), &drawer_list_);
-        return;
-    }
+        return update_drawer(input);
+    if (mode_ == Mode::move)
+        return update_move(input);
     if (input.is_pressed(Action::touch) && current_ >= 0)
     {
+        end_mode();
         screen_ = Screen::watch;
         show_banner();
         cue(Cue::open);
@@ -808,9 +900,10 @@ void App::update_guide(const InputFrame &input)
     }
     if (focus_ == Focus::nav)
     {
-        if (scroll_list(input, &nav_, static_cast<int>(Section::count), 3, true))
+        const std::vector<Section> entries = menu();
+        if (scroll_list(input, &nav_, static_cast<int>(entries.size()), 3, true))
         {
-            open_section(static_cast<Section>(nav_.focus));
+            open_section(entries[static_cast<std::size_t>(nav_.focus)]);
             return;
         }
         if (input.nav == Direction::right || input.is_pressed(Action::confirm))
@@ -835,11 +928,26 @@ void App::update_guide(const InputFrame &input)
     {
         if (input.is_pressed(Action::back))
         {
-            focus_ = Focus::nav;
             cue(Cue::back);
+            if (settings_page_ == SettingsPage::main)
+                focus_ = Focus::nav;
+            else
+            {
+                settings_page_ = SettingsPage::main;
+                list_ = settings_back_;
+            }
             return;
         }
         update_options(input, settings_options(), &list_);
+        return;
+    }
+    if (mode_ == Mode::select && back)
+    {
+        if (input.is_pressed(Action::back))
+        {
+            end_mode();
+            cue(Cue::back);
+        }
         return;
     }
     if (section_ == Section::search)
@@ -863,7 +971,7 @@ void App::update_guide(const InputFrame &input)
         return;
     }
 
-    const std::vector<int> &shown = section_ == Section::search ? results_ : channels_;
+    const std::vector<int> &shown = this->shown();
     const int count = showing_groups() ? static_cast<int>(group_rows_.size()) : static_cast<int>(shown.size());
     list_.clamp(count);
     if (count == 0)
@@ -890,9 +998,23 @@ void App::update_guide(const InputFrame &input)
             rebuild_list();
             cue(Cue::open);
         }
+        else if (input.is_pressed(Action::menu))
+            open_options(Page::group);
         return;
     }
     const int channel = shown[static_cast<std::size_t>(list_.focus)];
+    if (mode_ == Mode::select)
+    {
+        if (input.is_pressed(Action::confirm))
+        {
+            if (selected_.erase(channel) == 0)
+                selected_.insert(channel);
+            cue(Cue::toggle);
+        }
+        else if (input.is_pressed(Action::menu))
+            open_options(Page::selected);
+        return;
+    }
     if (input.is_pressed(Action::confirm))
     {
         adopt_list(shown);
@@ -912,27 +1034,32 @@ void App::update_guide(const InputFrame &input)
     else if (input.is_pressed(Action::north))
         toggle_favorite(channel);
     else if (input.is_pressed(Action::menu))
-        open_drawer(Drawer::options);
+        open_options(Page::channel);
 }
 
 void App::update_keys(const InputFrame &input)
 {
-    const auto type = [&](const std::string &text)
+    const auto changed = [&](Cue sound)
     {
-        if (query_.size() < 40)
-            query_ += text;
         list_ = Scroller{};
         run_search();
-        cue(Cue::type);
+        cue(sound);
+    };
+    const auto type = [&](const std::string &text)
+    {
+        if (query_.size() < 80)
+            query_ += text;
+        changed(Cue::type);
     };
     const auto erase = [&]
     {
         if (query_.empty())
             return;
+        // The whole last character, which may be several bytes.
+        while (query_.size() > 1 && (static_cast<unsigned char>(query_.back()) & 0xC0u) == 0x80u)
+            query_.pop_back();
         query_.pop_back();
-        list_ = Scroller{};
-        run_search();
-        cue(Cue::erase);
+        changed(Cue::erase);
     };
     if (input.is_pressed(Action::back))
     {
@@ -944,53 +1071,50 @@ void App::update_keys(const InputFrame &input)
         return erase();
     if (input.is_pressed(Action::north))
         return type(" ");
+    const std::vector<keys::Key> all = keys::layout(script_, texts_language().rtl);
     if (input.is_pressed(Action::confirm))
     {
-        const std::string &label = keys::kLabels[key_];
-        if (key_ == keys::kSpace)
+        const keys::Key &key = all[static_cast<std::size_t>(key_)];
+        if (key.act == keys::Act::letter)
+            type(key.label);
+        else if (key.act == keys::Act::space)
             type(" ");
-        else if (key_ == keys::kErase)
+        else if (key.act == keys::Act::erase)
             erase();
-        else if (key_ == keys::kClear)
+        else if (key.act == keys::Act::clear)
         {
             query_.clear();
-            run_search();
-            cue(Cue::erase);
+            changed(Cue::erase);
         }
         else
-            type(label);
+        {
+            script_ = (script_ + 1) % keys::kScriptCount;
+            key_ = static_cast<int>(keys::layout(script_, texts_language().rtl).size()) - 1;
+            cue(Cue::toggle);
+        }
         return;
     }
-    const int row = key_ / keys::kColumns;
-    const int column = key_ % keys::kColumns;
-    int target = key_;
-    if (input.nav == Direction::left && column == 0)
+    const int dx = input.nav == Direction::left ? -1 : input.nav == Direction::right ? 1 : 0;
+    const int dy = input.nav == Direction::up ? -1 : input.nav == Direction::down ? 1 : 0;
+    if (dx == 0 && dy == 0)
+        return;
+    const int target = keys::step(all, key_, dx, dy);
+    if (target >= 0)
+    {
+        key_ = target;
+        cue(Cue::tick);
+    }
+    else if (dx < 0)
     {
         focus_ = Focus::nav;
         cue(Cue::back);
-        return;
     }
-    if (input.nav == Direction::right && (column == keys::kColumns - 1 || key_ == keys::kCount - 1))
+    else if (dx > 0 && !results_.empty())
     {
-        if (!results_.empty())
-        {
-            focus_ = Focus::list;
-            list_.clamp(static_cast<int>(results_.size()));
-            cue(Cue::tab);
-        }
-        return;
+        focus_ = Focus::list;
+        list_.clamp(static_cast<int>(results_.size()));
+        cue(Cue::tab);
     }
-    if (input.nav == Direction::left)
-        target = key_ - 1;
-    else if (input.nav == Direction::right)
-        target = key_ + 1;
-    else if (input.nav == Direction::up)
-        target = row > 0 ? key_ - keys::kColumns : key_;
-    else if (input.nav == Direction::down)
-        target = row < keys::kRows - 1 ? std::min(key_ + keys::kColumns, keys::kCount - 1) : key_;
-    if (target != key_)
-        cue(Cue::tick);
-    key_ = target;
 }
 
 void App::open_drawer(Drawer drawer)
@@ -1020,13 +1144,7 @@ void App::update_watch(const InputFrame &input)
         return;
     }
     if (drawer_ == Drawer::options)
-    {
-        if (input.is_pressed(Action::back) || input.is_pressed(Action::menu))
-            open_drawer(Drawer::none);
-        else
-            update_options(input, channel_options(), &drawer_list_);
-        return;
-    }
+        return update_drawer(input);
     if (drawer_ == Drawer::channels)
     {
         const int count = static_cast<int>(zap_list_.size());
@@ -1056,7 +1174,7 @@ void App::update_watch(const InputFrame &input)
     {
         screen_ = Screen::guide;
         // Back in the list, on the channel being watched.
-        const std::vector<int> &shown = section_ == Section::search ? results_ : channels_;
+        const std::vector<int> &shown = this->shown();
         const auto found = std::find(shown.begin(), shown.end(), current_);
         if (found != shown.end() && !showing_groups())
         {
@@ -1068,13 +1186,13 @@ void App::update_watch(const InputFrame &input)
         return;
     }
     if (input.is_pressed(Action::menu) || input.nav == Direction::right)
-        open_drawer(Drawer::options);
+        open_options(Page::channel);
     else if (input.nav == Direction::left)
         open_drawer(Drawer::channels);
-    else if (input.nav == Direction::up || input.is_pressed(Action::page_next))
-        zap(1);
-    else if (input.nav == Direction::down || input.is_pressed(Action::page_prev))
-        zap(-1);
+    else if (input.nav == Direction::up || input.nav == Direction::down)
+        zap((input.nav == Direction::up) == state_.settings.up_is_next ? 1 : -1);
+    else if (input.is_pressed(Action::page_next) || input.is_pressed(Action::page_prev))
+        zap(input.is_pressed(Action::page_next) ? 1 : -1);
     else if (input.is_pressed(Action::north))
     {
         toggle_favorite(current_);
@@ -1085,8 +1203,8 @@ void App::update_watch(const InputFrame &input)
     else if (input.is_pressed(Action::r3))
     {
         state_.settings.aspect = static_cast<Aspect>((static_cast<int>(state_.settings.aspect) + 1) % 3);
-        const char *const names[] = {"Original picture", "Zoomed to fill", "Stretched to fill"};
-        toast(names[static_cast<int>(state_.settings.aspect)]);
+        const char *const names[] = {"shape_fit", "shape_zoom", "shape_stretch"};
+        toast(tr("set_shape") + ": " + tr(names[static_cast<int>(state_.settings.aspect)]));
         save();
     }
     else if (input.is_pressed(Action::confirm))
@@ -1114,200 +1232,15 @@ void App::update_options(const InputFrame &input, std::vector<Option> options, S
     else if (input.nav == Direction::right)
         direction = 1;
     const Option &option = options[static_cast<std::size_t>(scroller->focus)];
-    // Rows without a value are buttons: only Cross presses them.
-    if (direction == 2 || (direction != 0 && option.value.empty()))
+    if (option.opens && direction == 1)
+        direction = 0;
+    // Rows without a value to step through are buttons: only Cross presses them.
+    const bool button = option.opens || option.value.empty();
+    if (direction == 2 || (direction != 0 && button) || !option.change)
         return;
-    cue(option.value.empty() ? Cue::select : Cue::toggle);
+    cue(button ? Cue::select : Cue::toggle);
     option.change(direction);
     save();
-}
-
-std::vector<App::Option> App::settings_options()
-{
-    std::vector<Option> out;
-    if (catalog_ == nullptr)
-        return out;
-    Settings &s = state_.settings;
-    const int country = catalog_->country(s.country);
-    out.push_back({"My country", country >= 0 ? catalog_->countries[static_cast<std::size_t>(country)].name : "Not set",
-                   "The list at the top of the guide.", [this, country](int direction)
-                   {
-                       if (direction == 0)
-                       {
-                           screen_ = Screen::welcome;
-                           list_ = Scroller{};
-                           list_.focus = std::max(0, country);
-                           list_.settle(static_cast<int>(catalog_->countries.size()), 10);
-                           return;
-                       }
-                       const int count = static_cast<int>(catalog_->countries.size());
-                       const int next = (country + direction + count) % count;
-                       state_.settings.country = catalog_->countries[static_cast<std::size_t>(next)].code;
-                   }});
-    out.push_back({"Picture quality", s.max_height >= 2160 ? "Up to 4K" : "Up to " + std::to_string(s.max_height) + "p",
-                   "Lower it if channels keep stopping. The app also lowers it by itself on a slow connection.",
-                   [&s](int direction) { s.max_height = step_through(kQualitySteps, s.max_height, direction); }});
-    out.push_back({"Start with the last channel", on_off(s.resume_last), "Opening the app goes straight to TV.",
-                   [&s](int) { s.resume_last = !s.resume_last; }});
-    out.push_back({"Skip channels that don't play", on_off(s.skip_dead),
-                   "Changing channel moves past the ones that are off the air.", [&s](int) { s.skip_dead = !s.skip_dead; }});
-    out.push_back({"Hide region-locked channels", on_off(s.hide_geo),
-                   "Leaves out channels marked as limited to their own country.", [this, &s](int)
-                   {
-                       s.hide_geo = !s.hide_geo;
-                       run_search();
-                   }});
-    out.push_back({"Even out volume", on_off(s.level_volume), "Brings loud and quiet channels to the same level.",
-                   [this, &s](int)
-                   {
-                       s.level_volume = !s.level_volume;
-                       player_.set_level_volume(s.level_volume);
-                   }});
-    out.push_back({"Interface sounds", on_off(s.interface_sounds), "", [&s](int) { s.interface_sounds = !s.interface_sounds; }});
-    bool refreshing = false;
-    float progress = 0.0f;
-    {
-        std::lock_guard<std::mutex> lock(delivery_->mutex);
-        refreshing = delivery_->refreshing;
-        progress = delivery_->progress;
-    }
-    const std::int64_t hours = std::max<std::int64_t>(0, (console::unix_time() - catalog_->fetched) / 3600);
-    const std::string age = hours < 1 ? "less than an hour" : hours < 48 ? std::to_string(hours) + " hours" : std::to_string(hours / 24) + " days";
-    out.push_back({refreshing ? "Updating channels: " + std::to_string(static_cast<int>(progress * 100.0f)) + "%"
-                              : "Update the channel list now",
-                   "",
-                   std::to_string(catalog_->channels.size()) + " channels from tvgarden.world, " + age +
-                       " old. Updates by itself twice a day.",
-                   [this](int) { refresh_catalog(); }});
-    if (!state_.hidden.empty())
-        out.push_back({"Bring back hidden channels", "", std::to_string(state_.hidden.size()) + " hidden.", [this](int)
-                       {
-                           state_.hidden.clear();
-                           toast("Hidden channels are back");
-                           run_search();
-                       }});
-    if (!state_.recents.empty())
-        out.push_back({"Clear recently watched", "", "", [this](int)
-                       {
-                           state_.recents.clear();
-                           toast("Recently watched is empty now");
-                       }});
-    return out;
-}
-
-std::vector<App::Option> App::channel_options()
-{
-    std::vector<Option> out;
-    if (catalog_ == nullptr)
-        return out;
-    const bool watching = screen_ == Screen::watch;
-    int channel = current_;
-    if (!watching)
-    {
-        const std::vector<int> &shown = section_ == Section::search ? results_ : channels_;
-        channel = list_.focus < static_cast<int>(shown.size()) ? shown[static_cast<std::size_t>(list_.focus)] : -1;
-    }
-    if (channel < 0)
-        return out;
-    const std::string id = catalog_->channels[static_cast<std::size_t>(channel)].id;
-    const bool favorite = state_.is_favorite(id);
-    out.push_back({favorite ? "Remove from Favorites" : "Add to Favorites", "", "", [this, channel](int)
-                   {
-                       toggle_favorite(channel);
-                       if (screen_ == Screen::guide)
-                           open_drawer(Drawer::none);
-                   }});
-    if (watching)
-    {
-        const char *const shapes[] = {"Original", "Zoom", "Stretch"};
-        out.push_back({"Picture shape", shapes[static_cast<int>(state_.settings.aspect)], "", [this](int direction)
-                       {
-                           const int step = direction == 0 ? 1 : direction;
-                           state_.settings.aspect =
-                               static_cast<Aspect>((static_cast<int>(state_.settings.aspect) + step + 3) % 3);
-                       }});
-        if (info_.heights.size() > 1)
-        {
-            // Auto, then every height offered.
-            std::vector<int> choices = {0};
-            choices.insert(choices.end(), info_.heights.begin(), info_.heights.end());
-            const auto found = std::find(choices.begin(), choices.end(), quality_);
-            const int at = found != choices.end() ? static_cast<int>(found - choices.begin()) : 0;
-            const std::string now = quality_ > 0 ? std::to_string(quality_) + "p" : "Auto";
-            out.push_back({"Quality", now, "", [this, choices, at](int direction)
-                           {
-                               const int count = static_cast<int>(choices.size());
-                               const int next = (at + (direction == 0 ? 1 : direction) + count) % count;
-                               quality_ = choices[static_cast<std::size_t>(next)];
-                               restart_stream();
-                           }});
-        }
-        if (info_.audio_tracks.size() > 1)
-        {
-            const int count = static_cast<int>(info_.audio_tracks.size());
-            const int at = std::clamp(info_.audio_track, 0, count - 1);
-            out.push_back({"Audio", info_.audio_tracks[static_cast<std::size_t>(at)], "", [this, at, count](int direction)
-                           {
-                               audio_track_ = (at + (direction == 0 ? 1 : direction) + count) % count;
-                               restart_stream();
-                           }});
-        }
-        if (info_.sources > 1)
-        {
-            const int count = info_.sources;
-            const int at = info_.source;
-            out.push_back({"Source", std::to_string(at + 1) + " of " + std::to_string(count), "",
-                           [this, at, count](int direction)
-                           {
-                               source_ = (at + (direction == 0 ? 1 : direction) + count) % count;
-                               restart_stream();
-                           }});
-        }
-        std::string sleep = "Off";
-        if (sleep_minutes_ > 0)
-            sleep = std::to_string(static_cast<int>(std::ceil(sleep_left_ / 60.0f))) + " min left";
-        out.push_back({"Sleep timer", sleep, "", [this](int direction)
-                       {
-                           sleep_minutes_ = step_through(kSleepSteps, sleep_minutes_, direction);
-                           sleep_left_ = static_cast<float>(sleep_minutes_) * 60.0f;
-                       }});
-        out.push_back({"Even out volume", on_off(state_.settings.level_volume), "", [this](int)
-                       {
-                           state_.settings.level_volume = !state_.settings.level_volume;
-                           player_.set_level_volume(state_.settings.level_volume);
-                       }});
-        out.push_back({"Reload channel", "", "", [this](int)
-                       {
-                           restart_stream();
-                           open_drawer(Drawer::none);
-                       }});
-    }
-    else if (section_ == Section::favorites)
-    {
-        const auto shift = [this, id](int step)
-        {
-            auto &all = state_.favorites;
-            const auto found = std::find(all.begin(), all.end(), id);
-            const auto at = found - all.begin();
-            const auto target = at + step;
-            if (found == all.end() || target < 0 || target >= static_cast<std::ptrdiff_t>(all.size()))
-                return;
-            std::swap(all[static_cast<std::size_t>(at)], all[static_cast<std::size_t>(target)]);
-            positions_[list_key()] = list_;
-            rebuild_list();
-            list_.move(step, list_count(), false);
-        };
-        out.push_back({"Move up", "", "", [shift](int) { shift(-1); }});
-        out.push_back({"Move down", "", "", [shift](int) { shift(1); }});
-    }
-    out.push_back({"Hide this channel", "", "", [this, channel, watching](int)
-                   {
-                       open_drawer(Drawer::none);
-                       if (watching)
-                           zap(1);
-                       hide_channel(channel);
-                   }});
-    return out;
 }
 
 // ---- developer requests ----
@@ -1325,7 +1258,8 @@ bool App::dev_tune(const std::string &what)
     if (channel < 0)
         return false;
     state_.settings.welcomed = true;
-    adopt_list(all_channels([](const Channel &) { return true; }));
+    zap_list_ = channels_of(Kind::none, -1);
+    zap_id_ = "all";
     tune(channel, 0, false);
     screen_ = Screen::watch;
     return true;

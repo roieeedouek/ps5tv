@@ -28,6 +28,13 @@ Inter-Regular.ttf inter-regular 56 8
 Inter-SemiBold.ttf inter-semibold 56 8
 Montserrat-Medium.ttf montserrat-medium 56 8
 FONTS
+# Hebrew and Arabic for both text weights, as fallbacks. The TTFs come from
+# tools/merge-rtl-fonts.py.
+for weight in Regular SemiBold; do
+    "$root/build/host/bake_font" "$root/third_party/fonts/HebrewArabic-$weight.ttf" \
+        "$root/assets/fonts/hebrew-arabic-${weight,,}.huifont" 48 8 1024 \
+        "@$root/tools/font-baker/hebrew-arabic.glyphs" 2>/dev/null
+done
 # Asian channel names: only the characters the built-in list uses, from a system
 # font (WenQuanYi Zen Hei), as a fallback for the faces above.
 asian=${ASIAN_FONT:-/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc}

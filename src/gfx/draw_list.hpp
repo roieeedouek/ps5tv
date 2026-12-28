@@ -180,6 +180,17 @@ class DrawList
                float tracking = 0.0f);
 
     // ---- state ----
+    // Mirrors everything drawn from here on left to right, for languages
+    // written from right to left. Callers keep one set of coordinates; text
+    // and pictures move but are not turned over. Survives clear().
+    void set_mirror(bool on)
+    {
+        mirror_ = on;
+    }
+    bool mirror() const
+    {
+        return mirror_;
+    }
     void push_clip(const Rect &r); // intersected with the current clip
     void pop_clip();
     // Scales about (origin_x, origin_y), then translates; composes with the
@@ -218,7 +229,8 @@ class DrawList
     Rect apply(const Rect &r) const;
     float apply_x(float x) const
     {
-        return x * transform_.scale + transform_.dx;
+        const float at = x * transform_.scale + transform_.dx;
+        return mirror_ ? kVirtualWidth - at : at;
     }
     float apply_y(float y) const
     {
@@ -233,6 +245,7 @@ class DrawList
     std::vector<float> opacities_;
     Transform transform_;
     float opacity_ = 1.0f;
+    bool mirror_ = false;
     std::vector<GlyphQuad> glyph_scratch_;
     std::vector<MeshVertex> mesh_;
     std::vector<std::uint32_t> index_scratch_;

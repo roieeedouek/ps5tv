@@ -15,5 +15,7 @@ void local_time(int *hour, int *minute);
 // Tells the system a video is playing: no dimming, no rest mode. Call it
 // every few seconds while one is.
 void tick_video();
+// The system language as a two-letter code; "en" when the app has none for it.
+const char *system_language();
 
 } // namespace tv::console

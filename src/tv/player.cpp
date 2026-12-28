@@ -123,21 +123,21 @@ bool drawable(int format)
     }
 }
 
-// What a viewer can do something with, instead of a library's message.
+// The key of a text a viewer can do something with, instead of a library's message.
 std::string friendly(const std::string &reason)
 {
     const auto has = [&](const char *word) { return reason.find(word) != std::string::npos; };
     if (has("403") || has("401") || has("451"))
-        return "The broadcaster doesn't allow this stream here";
+        return "fail_blocked";
     if (has("404") || has("410"))
-        return "This stream has been taken down";
+        return "fail_offline";
     if (has("resolve") || has("NONAME"))
-        return "The broadcaster's server can't be found";
+        return "fail_address";
     if (has("timed out") || has("Timeout") || has("timeout"))
-        return "The broadcaster's server isn't answering";
+        return "fail_timeout";
     if (has("answered 5"))
-        return "The broadcaster's server has a problem";
-    return "This stream isn't playing right now";
+        return "fail_server";
+    return "fail_offline";
 }
 
 void on_library_log(void *, int level, const char *format, va_list arguments)
@@ -448,7 +448,7 @@ struct Player::Session : std::enable_shared_from_this<Session>
                     continue;
                 const AVDictionaryEntry *language = av_dict_get(format->streams[i]->metadata, "language", nullptr, 0);
                 tracks.push_back(static_cast<int>(i));
-                names.push_back(language != nullptr ? language->value : "Track " + std::to_string(tracks.size()));
+                names.push_back(language != nullptr ? language->value : "");
             }
             if (request.audio_track >= 0 && request.audio_track < static_cast<int>(tracks.size()))
                 audio = tracks[static_cast<std::size_t>(request.audio_track)];
@@ -987,7 +987,7 @@ void Player::play(const PlayRequest &request)
     {
         std::lock_guard<std::mutex> lock(session_->mutex);
         session_->info.state = PlayState::failed;
-        session_->info.error = "The console is out of memory";
+        session_->info.error = "error_memory";
     }
 }
 

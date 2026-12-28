@@ -102,7 +102,7 @@ int main(int argc, char **argv)
     {
         tv::Player player(ring);
         tv::Background background;
-        tv::App app(fonts.fonts, player, video, background, {assets + "/catalog.json", argv[2]});
+        tv::App app(fonts.fonts, player, video, background, {assets + "/catalog.json", argv[2], assets + "/languages"});
         tv::Frame frame;
         const std::map<std::string, std::pair<Action, Direction>> buttons = {
             {"up", {Action::up, Direction::up}},          {"down", {Action::down, Direction::down}},

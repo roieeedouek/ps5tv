@@ -51,7 +51,23 @@ struct Catalog
     std::string language_names(const Channel &channel, int limit = 2) const;
 };
 
-// Lower case, Latin accents removed, other scripts left as they are.
+// The groups of one kind as the viewer reads them.
+struct GroupNames
+{
+    std::vector<std::string> names; // as Catalog's vector
+    std::vector<std::string> keys;  // folded
+    std::vector<int> order;         // indexes by name
+    std::vector<int> rank;          // place of each index in order
+};
+struct Names
+{
+    GroupNames countries, languages, categories;
+};
+// text finds a translation of "country.il", "language.heb" or "category.news", or null.
+Names translate(const Catalog &catalog, const std::function<const std::string *(const std::string &)> &text);
+
+// Lower case, accents and vowel signs removed, letters that are mixed up in
+// writing made the same.
 std::string fold(std::string_view text);
 
 // The app's own compact file (assets/catalog.json, or the saved download).
@@ -62,7 +78,9 @@ std::string write_catalog(const Catalog &catalog);
 bool fetch_catalog(std::int64_t now, const std::function<bool()> &cancelled,
                    const std::function<void(float)> &progress, Catalog *out, std::string *error);
 
-// Channels whose name, country, language or category matches every word, best first.
-std::vector<int> search(const Catalog &catalog, std::string_view query, std::size_t limit = 300);
+// Channels whose name, country, language or category (in English or as in
+// names) matches every word, best first.
+std::vector<int> search(const Catalog &catalog, std::string_view query, std::size_t limit = 300,
+                        const Names *names = nullptr);
 
 } // namespace tv

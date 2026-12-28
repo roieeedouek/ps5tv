@@ -35,7 +35,7 @@ catalog: host
 fonts:
 	@bash tools/bake-fonts.sh
 
-# Files for a GitHub release: make app, then make release VERSION=1.0.0
+# Files for a GitHub release: make app, then make release VERSION=1.1.0
 release:
 	@bash tools/release.sh "$(VERSION)"
 

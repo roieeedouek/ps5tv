@@ -133,7 +133,7 @@ int main()
     tv::http::init();
     tv::Player player(ring);
     tv::Background background;
-    tv::App app(fonts.fonts, player, video, background, {"/app0/assets/catalog.json", kData});
+    tv::App app(fonts.fonts, player, video, background, {"/app0/assets/catalog.json", kData, "/app0/assets/languages"});
     tv::Frame frame;
 
     // Developer requests: a PC writes "<verb> <argument> <token>" over FTP to

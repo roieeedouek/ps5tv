@@ -69,12 +69,36 @@ std::string write_state(const State &state)
     out += ",\n\"max_height\":" + std::to_string(s.max_height);
     out += ",\n\"aspect\":" + std::to_string(static_cast<int>(s.aspect));
     out += ",\n\"volume\":" + std::to_string(static_cast<int>(s.volume * 100.0f + 0.5f));
+    out += ",\n\"language\":" + json::quote(s.language);
+    out += ",\n\"theme\":" + json::quote(s.theme);
+    out += std::string(",\n\"pure_black\":") + flag(s.pure_black);
+    out += std::string(",\n\"colorful\":") + flag(s.colorful);
+    out += std::string(",\n\"up_is_next\":") + flag(s.up_is_next);
+    out += std::string(",\n\"clock_on_picture\":") + flag(s.clock_on_picture);
     out += ",\n\"last_channel\":" + json::quote(state.last_channel);
     out += ",\n\"favorites\":" + list(state.favorites);
     out += ",\n\"recents\":" + list(state.recents);
     out += ",\n\"hidden\":" + list(state.hidden);
-    out += ",\n\"failed\":{";
+    out += ",\n\"hidden_lists\":" + list(state.hidden_lists);
+    out += ",\n\"hidden_menu\":" + list(state.hidden_menu);
+    out += ",\n\"orders\":{";
     bool first = true;
+    for (const auto &[id, order] : state.orders)
+    {
+        if (order.empty())
+            continue;
+        out += (first ? "" : ",") + json::quote(id) + ":{\"by_country\":" + flag(order.by_country) + ",\"places\":{";
+        first = false;
+        bool first_place = true;
+        for (const auto &[channel, place] : order.places)
+        {
+            out += (first_place ? "" : ",") + json::quote(channel) + ":" + std::to_string(place);
+            first_place = false;
+        }
+        out += "}}";
+    }
+    out += "},\n\"failed\":{";
+    first = true;
     for (const auto &[id, when] : state.failed)
     {
         out += (first ? "" : ",") + json::quote(id) + ":" + std::to_string(when);
@@ -100,6 +124,12 @@ bool parse_state(const std::string &text, State *state)
     s.max_height = std::clamp(static_cast<int>(root["max_height"].num(1080)), 240, 2160);
     s.aspect = static_cast<Aspect>(std::clamp(static_cast<int>(root["aspect"].num()), 0, 2));
     s.volume = std::clamp(static_cast<float>(root["volume"].num(100)) / 100.0f, 0.0f, 1.0f);
+    s.language = root["language"].str();
+    s.theme = root["theme"].str();
+    s.pure_black = root["pure_black"].boolean(s.pure_black);
+    s.colorful = root["colorful"].boolean(s.colorful);
+    s.up_is_next = root["up_is_next"].boolean(s.up_is_next);
+    s.clock_on_picture = root["clock_on_picture"].boolean(s.clock_on_picture);
     state->last_channel = root["last_channel"].str();
     for (const json::Value &id : root["favorites"].items())
         state->favorites.emplace_back(id.str());
@@ -107,6 +137,19 @@ bool parse_state(const std::string &text, State *state)
         state->recents.emplace_back(id.str());
     for (const json::Value &id : root["hidden"].items())
         state->hidden.emplace(id.str());
+    for (const json::Value &id : root["hidden_lists"].items())
+        state->hidden_lists.emplace(id.str());
+    for (const json::Value &id : root["hidden_menu"].items())
+        state->hidden_menu.emplace(id.str());
+    for (const auto &[id, value] : root["orders"].members())
+    {
+        Order order;
+        order.by_country = value["by_country"].boolean(false);
+        for (const auto &[channel, place] : value["places"].members())
+            order.places[channel] = std::clamp(static_cast<int>(place.num()), 0, 99999);
+        if (!order.empty())
+            state->orders[id] = std::move(order);
+    }
     for (const auto &[id, when] : root["failed"].members())
         state->failed[id] = static_cast<std::int64_t>(when.num());
     return true;

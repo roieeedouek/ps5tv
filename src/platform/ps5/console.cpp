@@ -10,6 +10,7 @@ extern "C"
     int sceKernelConvertUtcToLocaltime(std::time_t utc, std::time_t *local, void *zone, unsigned long *summer);
     int sceSystemServicePowerTick(void);
     int sceSystemServiceTickVideoPlayback(void);
+    int sceSystemServiceParamGetInt(int parameter, int *value);
 }
 
 namespace tv::console
@@ -37,6 +38,34 @@ void tick_video()
 {
     sceSystemServicePowerTick();
     sceSystemServiceTickVideoPlayback();
+}
+
+const char *system_language()
+{
+    constexpr int kLanguage = 1;
+    int value = 1;
+    if (sceSystemServiceParamGetInt(kLanguage, &value) != 0)
+        return "en";
+    switch (value)
+    {
+    case 2:
+    case 22:
+        return "fr";
+    case 3:
+    case 20:
+        return "es";
+    case 4:
+        return "de";
+    case 7:
+    case 17:
+        return "pt";
+    case 8:
+        return "ru";
+    case 21:
+        return "ar";
+    default:
+        return "en";
+    }
 }
 
 } // namespace tv::console

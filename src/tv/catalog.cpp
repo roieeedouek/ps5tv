@@ -179,6 +179,16 @@ std::string fold(std::string_view text)
             c = static_cast<unsigned char>(kLatin[c - 0xC0]);
         else if (c >= 0x410 && c <= 0x42F) // Cyrillic capitals
             c += 32;
+        else if ((c >= 0x591 && c <= 0x5C7 && c != 0x5BE) || (c >= 0x64B && c <= 0x65F) || c == 0x640)
+            continue;
+        if (c == 0x401 || c == 0x451) // yo is mostly written as ye
+            c = 0x435;
+        else if (c == 0x622 || c == 0x623 || c == 0x625) // alef with anything on it
+            c = 0x627;
+        else if (c == 0x629)
+            c = 0x647;
+        else if (c == 0x649)
+            c = 0x64A;
         append_utf8(&out, c);
     }
     return out;
@@ -403,7 +413,36 @@ bool fetch_catalog(std::int64_t now, const std::function<bool()> &cancelled,
     return true;
 }
 
-std::vector<int> search(const Catalog &catalog, std::string_view query, std::size_t limit)
+Names translate(const Catalog &catalog, const std::function<const std::string *(const std::string &)> &text)
+{
+    const auto make = [&](const std::vector<Group> &groups, const std::string &kind)
+    {
+        GroupNames out;
+        std::vector<bool> foreign; // no translation: after the ones that have one
+        for (const Group &group : groups)
+        {
+            const std::string *found = text(kind + group.code);
+            foreign.push_back(found == nullptr);
+            out.names.push_back(found != nullptr ? *found : group.name);
+            out.keys.push_back(fold(out.names.back()));
+            out.order.push_back(static_cast<int>(out.order.size()));
+        }
+        std::stable_sort(out.order.begin(), out.order.end(), [&](int first, int second)
+                         {
+                             const auto a = static_cast<std::size_t>(first);
+                             const auto b = static_cast<std::size_t>(second);
+                             return foreign[a] != foreign[b] ? foreign[b] : out.keys[a] < out.keys[b];
+                         });
+        out.rank.resize(out.order.size());
+        for (std::size_t i = 0; i < out.order.size(); ++i)
+            out.rank[static_cast<std::size_t>(out.order[i])] = static_cast<int>(i);
+        return out;
+    };
+    return {make(catalog.countries, "country."), make(catalog.languages, "language."),
+            make(catalog.categories, "category.")};
+}
+
+std::vector<int> search(const Catalog &catalog, std::string_view query, std::size_t limit, const Names *names)
 {
     std::vector<std::string> words;
     const std::string folded = fold(query);
@@ -429,19 +468,24 @@ std::vector<int> search(const Catalog &catalog, std::string_view query, std::siz
             return 3;
         if (found != std::string::npos)
             return 2;
-        const auto starts = [&](const Group &group) { return group.key.rfind(word, 0) == 0; };
+        const auto starts = [&](const std::vector<Group> &groups, const GroupNames *translated, std::size_t index)
+        {
+            const auto matches = [&](const std::string &key)
+            { return key.rfind(word, 0) == 0 || key.find(" " + word) != std::string::npos; };
+            return matches(groups[index].key) || (translated != nullptr && matches(translated->keys[index]));
+        };
         if (word.size() < 3)
             return 0;
-        if (starts(catalog.countries[channel.country]))
+        if (starts(catalog.countries, names != nullptr ? &names->countries : nullptr, channel.country))
             return 1;
         for (const std::uint16_t language : channel.languages)
         {
-            if (starts(catalog.languages[language]))
+            if (starts(catalog.languages, names != nullptr ? &names->languages : nullptr, language))
                 return 1;
         }
         for (std::size_t i = 0; i < catalog.categories.size(); ++i)
         {
-            if ((channel.categories >> i & 1u) != 0 && starts(catalog.categories[i]))
+            if ((channel.categories >> i & 1u) != 0 && starts(catalog.categories, names != nullptr ? &names->categories : nullptr, i))
                 return 1;
         }
         return 0;

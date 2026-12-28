@@ -13,6 +13,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 version=${1:?usage: tools/release.sh <version>}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.0.0" >&2; exit 2; }
+grep -q "\"$version\"" "$root/src/tv/version.hpp" || { echo "src/tv/version.hpp has another version" >&2; exit 2; }
 title=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$root/sce_sys/param.json")
 [[ -f $root/dist/$title.zip ]] || { echo "build the app first (make app)" >&2; exit 2; }
 out="$root/dist/release/$version"

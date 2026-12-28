@@ -10,7 +10,9 @@ PS5Tv is built on ps5-homebrew-ui and exists thanks to the maintainers and contr
   and the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) for the
   reproducible native foundation;
 - [Inter](https://github.com/rsms/inter),
-  [Montserrat](https://github.com/JulietaUla/Montserrat) and WenQuanYi Zen Hei
+  [Montserrat](https://github.com/JulietaUla/Montserrat),
+  [Heebo](https://github.com/OdedEzer/heebo),
+  [Noto Sans Arabic](https://github.com/notofonts/arabic) and WenQuanYi Zen Hei
   for the interface typefaces, and [stb](https://github.com/nothings/stb) for
   font baking and PNG writing;
 - [MkPFS](https://github.com/PSBrew/MkPFS),
@@ -34,6 +36,7 @@ project adds.
 | --- | --- | --- | --- |
 | Inter Regular, SemiBold | `third_party/fonts/Inter-*.ttf` | (c) 2016 The Inter Project Authors | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
 | Montserrat Medium | `third_party/fonts/Montserrat-Medium.ttf` | (c) 2011 The Montserrat Project Authors | SIL Open Font License 1.1 (`Montserrat-LICENSE.txt`) |
+| Heebo (Hebrew) and Noto Sans Arabic, joined into one file per weight by `tools/merge-rtl-fonts.py` | `third_party/fonts/HebrewArabic-*.ttf` | (c) 2014 The Heebo Project Authors; (c) 2022 The Noto Project Authors | SIL Open Font License 1.1 (`Heebo-LICENSE.txt`, `NotoSansArabic-LICENSE.txt`) |
 | WenQuanYi Zen Hei (about 180 characters, in `assets/fonts/asian.huifont`) | taken from the build computer | (c) 2007-2010 WenQuanYi Board of Trustees and contributors | GPL-2.0 with font embedding exception |
 
 `assets/fonts/*.huifont` are distance-field renderings of these typefaces
@@ -57,6 +60,12 @@ distributed under the project licence.
 [famelack-data](https://github.com/famelack/famelack-data) under the MIT
 licence. It holds names and public links only; the streams belong to their
 broadcasters.
+
+## Names of countries and languages
+
+`assets/languages/*.names.txt` are taken from the
+[Unicode CLDR](https://cldr.unicode.org), Copyright (C) 1991-2026 Unicode, Inc.,
+under the Unicode License v3 (https://www.unicode.org/license.txt).
 
 ## Shader distance functions
 
